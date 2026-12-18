@@ -22,34 +22,37 @@ jobs:
       max-parallel: 2
       matrix:
         dil: ['en', 'de', 'es', 'pt', 'tr']
-    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
 
     steps:
       - name: Depoyu indir
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         uses: actions/checkout@v4
 
       - name: Python kur
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: FFmpeg ve kütüphaneleri yükle
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
           pip install google-genai edge-tts requests pillow google-api-python-client google-auth-oauthlib
 
       - name: Belgeseli Üret ve Yayınla (${{ matrix.dil }})
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           HEDEF_DIL: ${{ matrix.dil }}
-          # Senin Secrets ekranindaki EN, DE, ES, PT, TR anahtarlarini otomatik eslestirir
           YT_REFRESH_TOKEN: ${{ matrix.dil == 'en' && secrets.EN || matrix.dil == 'de' && secrets.DE || matrix.dil == 'es' && secrets.ES || matrix.dil == 'pt' && secrets.PT || secrets.TR }}
         run: python belgesel_bot.py
 
       - name: Konu hafızasını ve 60 gün nabzını kaydet
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         run: |
           git pull --rebase || true
           date -u > son_calisma.txt
