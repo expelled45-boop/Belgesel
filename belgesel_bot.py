@@ -1,572 +1,350 @@
 import os
-import re
+import json
 import time
 import random
 import asyncio
 import subprocess
 import requests
 import edge_tts
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
+from gtts import gTTS
+from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-GEMINI_KEY = os.environ["GEMINI_API_KEY"]
-PIXABAY_KEY = os.environ["PIXABAY_API_KEY"]
-CLIENT_ID = os.environ["YT_CLIENT_ID"]
-CLIENT_SECRET = os.environ["YT_CLIENT_SECRET"]
-DIL = os.environ.get("HEDEF_DIL", "en").lower().strip()
-MANUEL_TEST = os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch"
-
-client = genai.Client(api_key=GEMINI_KEY)
+# ==========================================
+# 1. YAPILANDIRMA VE DİL AYARLARI
+# ==========================================
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY")
+YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID")
+YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
+YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN")
+HEDEF_DIL = os.environ.get("HEDEF_DIL", "en").lower().strip()
 
 DIL_AYARLARI = {
     "en": {
-        "ad": "US English",
+        "ad": "English",
         "ses": "en-US-AndrewMultilingualNeural",
-        "cta": "Subscribe for more hidden stories behind everyday objects.",
-        "etiketler": ["documentary", "history", "storytelling", "hiddenhistory", "facts"],
-        "konu_iste": "Generate a brand new, fascinating historical or micro-history documentary topic in English about an everyday object, forgotten inventor, bizarre trade war, or impossible engineering gamble.",
+        "gtts": "en",
+        "kategori_id": "27",
+        "etiketler": ["documentary", "history", "mystery", "science", "unseen story", "mini documentary"],
+        "bolum_etiketi": "Chapters",
     },
     "de": {
-        "ad": "German (Deutsch)",
-        "ses": "de-DE-FlorianMultilingualNeural",
-        "cta": "Abonniere für mehr unglaubliche Geschichten hinter alltäglichen Dingen.",
-        "etiketler": ["dokumentation", "geschichte", "fakten", "wissen", "unglaublich"],
-        "konu_iste": "Erfinde ein brandneues, faszinierendes Mikro-Geschichts- oder Dokumentations-Thema auf Deutsch über einen Alltagsgegenstand, einen vergessenen Erfinder oder ein unmögliches historisches Wagnis.",
+        "ad": "German",
+        "ses": "de-DE-KillianNeural",
+        "gtts": "de",
+        "kategori_id": "27",
+        "etiketler": ["dokumentation", "geschichte", "wissenschaft", "rätsel", "unseen story", "doku"],
+        "bolum_etiketi": "Kapitel",
     },
     "es": {
-        "ad": "Spanish (Español)",
+        "ad": "Spanish",
         "ses": "es-ES-AlvaroNeural",
-        "cta": "Suscríbete para más historias ocultas detrás de objetos cotidianos.",
-        "etiketler": ["documental", "historia", "curiosidades", "datos", "increible"],
-        "konu_iste": "Crea un tema nuevo y fascinante de microhistoria o documental en español sobre un objeto cotidiano, un inventor olvidado o una apuesta histórica imposible.",
+        "gtts": "es",
+        "kategori_id": "27",
+        "etiketler": ["documental", "historia", "ciencia", "misterio", "unseen story", "minidocumental"],
+        "bolum_etiketi": "Capítulos",
     },
     "pt": {
-        "ad": "Portuguese (Português Brasileiro)",
+        "ad": "Portuguese",
         "ses": "pt-BR-AntonioNeural",
-        "cta": "Inscreva-se para mais histórias ocultas por trás de coisas do dia a dia.",
-        "etiketler": ["documentario", "historia", "curiosidades", "fatos", "incrivel"],
-        "konu_iste": "Crie um tema inédito e fascinante de micro-história ou documentário em português sobre um objeto cotidiano, um inventor esquecido ou uma aposta histórica impossível.",
+        "gtts": "pt",
+        "kategori_id": "27",
+        "etiketler": ["documentario", "historia", "ciencia", "misterio", "unseen story", "minidocumentario"],
+        "bolum_etiketi": "Capítulos",
     },
     "tr": {
-        "ad": "Turkish (Türkçe)",
+        "ad": "Turkish",
         "ses": "tr-TR-AhmetNeural",
-        "cta": "Her gün gördüğün şeylerin bilinmeyen hikâyeleri için abone ol.",
-        "etiketler": ["belgesel", "tarih", "hikaye", "bilgi", "ilgincbilgiler"],
-        "konu_iste": "Günlük hayatta kullandığımız sıradan bir nesnenin, unutulmuş bir mucidin veya tarihteki çılgın bir ticaret/mühendislik girişiminin şaşırtıcı arka plan hikâyesi hakkında yepyeni bir Türkçe belgesel konusu bul.",
+        "gtts": "tr",
+        "kategori_id": "27",
+        "etiketler": ["belgesel", "tarih", "bilim", "gizem", "unseen story", "mini belgesel"],
+        "bolum_etiketi": "Bölümler",
     },
 }
 
-TEMALAR = [
-    "forgotten invention behind a common kitchen item",
-    "19th century global trade monopoly or shipping gamble",
-    "accidental discovery that changed modern daily life",
-    "bankrupt inventor who created a billion-dollar industry",
-    "secret ingredient or material war in history",
-    "impossible engineering feat people thought was a joke",
-    "hidden dark origin of a harmless everyday habit",
-    "forgotten catastrophe that forced the world to change rules",
-    "obsessed outsider who defeated giant monopolies",
-    "strange history of how time, money, or measurement was standardized",
-    "rejected military project that ended up in every home",
-    "luxury item reserved for kings that became cheap for everyone",
-    "bizarre medical or scientific mistake with a happy ending",
-    "forgotten city or factory that powered the entire world",
-    "high-stakes ocean voyage that risked everything on one cargo",
-    "everyday sound, symbol, or design with a crazy true story",
-]
+AYAR = DIL_AYARLARI.get(HEDEF_DIL, DIL_AYARLARI["en"])
+HAFIZA_DOSYASI = f"gecmis_konular_{HEDEF_DIL}.txt"
+CALISMA_KLASORU = f"temp_{HEDEF_DIL}"
+os.makedirs(CALISMA_KLASORU, exist_ok=True)
 
 
-def gemini_cagir(prompt):
-    modeller = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
-    for deneme in range(6):
-        secilen_model = modeller[deneme % len(modeller)]
-        try:
-            res = client.models.generate_content(model=secilen_model, contents=prompt)
-            if res and res.text:
-                return res.text.strip()
-        except Exception as e:
-            print(f"Gemini deneme {deneme+1} ({secilen_model}) bekleniyor: {e}")
-            time.sleep(10)
-    raise RuntimeError("Gemini API yanıt vermedi.")
-
-
-def gecmis_konulari_oku(dil_kodu):
-    dosya = f"gecmis_konular_{dil_kodu}.txt"
-    if not os.path.exists(dosya):
+# ==========================================
+# 2. YARDIMCI FONKSİYONLAR
+# ==========================================
+def gecmis_konulari_oku():
+    if not os.path.exists(HAFIZA_DOSYASI):
         return []
-    with open(dosya, "r", encoding="utf-8") as f:
-        return [s.strip() for s in f.readlines() if s.strip()]
+    with open(HAFIZA_DOSYASI, "r", encoding="utf-8") as f:
+        return [satir.strip() for satir in f if satir.strip()]
 
 
-def gecmis_konu_kaydet(dil_kodu, baslik):
-    dosya = f"gecmis_konular_{dil_kodu}.txt"
-    with open(dosya, "a", encoding="utf-8") as f:
+def konuyu_hafizaya_ekle(baslik):
+    with open(HAFIZA_DOSYASI, "a", encoding="utf-8") as f:
         f.write(baslik.strip() + "\n")
 
 
-def senaryo_ve_meta_uret(dil_kodu):
-    ayar = DIL_AYARLARI.get(dil_kodu, DIL_AYARLARI["en"])
-    tema = random.choice(TEMALAR)
-    gecmis = gecmis_konulari_oku(dil_kodu)[-40:]
-    yasakli_liste = "\n".join(f"- {g}" for g in gecmis) if gecmis else "None"
-
-    prompt = f"""You are an elite documentary writer like Vox, Johnny Harris, and Acayiphane.
-Write an immersive, cinematic 8-to-9 minute mini-documentary script in {ayar['ad']} based on this theme:
-"{tema}"
-
-Previously covered topics (DO NOT repeat any of these):
-{yasakli_liste}
-
-Structure & Storytelling Rules:
-1. Divide the documentary into EXACTLY 5 chapters using this marker format:
-   [BOLUM: Short Chapter Title in {ayar['ad']} | MOOD: tension]
-   Allowed MOOD values: tension, wonder, action
-   - Chapter 1: Cold open in the middle of a vivid historical moment using second-person immersion ("Imagine standing on...", "Picture yourself in...").
-   - Chapter 2: The world before this existed and the obsessed protagonist's crazy idea.
-   - Chapter 3: The first humiliating disaster, bankruptcy, or seemingly fatal setback.
-   - Chapter 4: The clever secret breakthrough and the ultimate high-stakes test.
-   - Chapter 5: The global impact and closing connection back to an object in the viewer's home right now, ending with a sharp question.
-2. Total spoken length: 1,150 to 1,350 words across the 5 chapters (strictly enough for 8-9 minutes).
-3. Natural Human Narration:
-   - Short, rhythmic, spoken sentences.
-   - Use "..." occasionally where a real narrator pauses for dramatic breath.
-   - NO emojis, NO bullet points, NO stage directions inside the narration.
-
-At the very end after Chapter 5, output EXACTLY these 5 metadata lines:
-BASLIK: (Curiosity-driven 5-8 word YouTube title in {ayar['ad']})
-KAPAK: (2 to 4 bold UPPERCASE words in {ayar['ad']} for the thumbnail, max 24 chars)
-SAHNELER: (28 distinct 2-word English stock video search queries separated by | matching the chronological visuals, e.g., wooden ship | ocean storm | frozen lake | antique map | old factory)
-ETIKETLER: (12 comma-separated SEO keywords in {ayar['ad']})
-YORUM: (An engaging pinned comment question in {ayar['ad']} tied to the final scene)"""
-
-    ham_metin = gemini_cagir(prompt)
-
-    baslik = "The Hidden Story You Never Knew"
-    kapak_metni = "IMPOSSIBLE GAMBLE"
-    sahneler = [
-        "sailing ship", "ocean storm", "frozen lake", "old library", "antique compass",
-        "steam engine", "mountain mist", "candle light", "vintage clock", "harbor fog",
-    ] * 3
-    etiketler = ayar["etiketler"]
-    yorum = "Which everyday object's history should we uncover next?"
-
-    for satir in ham_metin.splitlines():
-        if satir.startswith("BASLIK:"):
-            baslik = satir.replace("BASLIK:", "").strip()[:95]
-        elif satir.startswith("KAPAK:"):
-            kapak_metni = satir.replace("KAPAK:", "").strip().upper()[:26]
-        elif satir.startswith("SAHNELER:"):
-            parcalar = [s.strip() for s in satir.replace("SAHNELER:", "").split("|") if s.strip()]
-            if len(parcalar) >= 10:
-                sahneler = parcalar[:30]
-        elif satir.startswith("ETIKETLER:"):
-            ham_et = satir.replace("ETIKETLER:", "").strip()
-            etiketler = [e.strip() for e in ham_et.split(",") if e.strip()][:12]
-        elif satir.startswith("YORUM:"):
-            yorum = satir.replace("YORUM:", "").strip()
-
-    govde = ham_metin.split("BASLIK:")[0].strip()
-    bolum_deseni = re.compile(r"\[BOLUM:\s*(.*?)\s*\|\s*MOOD:\s*(tension|wonder|action)\s*\]", re.IGNORECASE)
-    parcalar = bolum_deseni.split(govde)
-
-    bolumler = []
-    if len(parcalar) >= 4:
-        for i in range(1, len(parcalar), 3):
-            b_baslik = parcalar[i].strip()
-            b_mood = parcalar[i + 1].strip().lower()
-            b_metin = parcalar[i + 2].strip()
-            if b_metin:
-                bolumler.append({"baslik": b_baslik, "mood": b_mood, "metin": b_metin})
-    else:
-        temiz_govde = re.sub(r"\[.*?\]", "", govde).strip()
-        bolumler = [{"baslik": baslik, "mood": "wonder", "metin": temiz_govde}]
-
-    return bolumler, baslik, kapak_metni, sahneler, etiketler, yorum
-
-
-def video_saglam_mi(dosya_yolu):
-    try:
-        out = subprocess.check_output([
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", dosya_yolu
-        ]).decode().strip()
-        return float(out) >= 4.0
-    except Exception:
-        return False
-
-
-def akilli_sahne_indir_ve_normalize_et(sahneler, hedef_sure):
-    klip_suresi = 16.0
-    gecis_suresi = 0.4
-    net_klip_suresi = klip_suresi - gecis_suresi
-    gereken_klip_sayisi = max(14, int(hedef_sure / net_klip_suresi) + 2)
-
-    genis_sahneler = []
-    while len(genis_sahneler) < gereken_klip_sayisi:
-        genis_sahneler.extend(sahneler)
-    genis_sahneler = genis_sahneler[:gereken_klip_sayisi]
-
-    hazir_klipler = []
-    kullanilan_id = set()
-
-    for i, sorgu in enumerate(genis_sahneler):
-        sayfa = random.randint(1, 2)
-        url = f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q={requests.utils.quote(sorgu)}&orientation=horizontal&per_page=15&page={sayfa}"
-        r = requests.get(url, timeout=30).json()
-        videolar = r.get("hits", [])
-
-        if not videolar:
-            r = requests.get(
-                f"https://pixabay.com/api/videos/?key={PIXABAY_KEY}&q=vintage+cinema+dark&orientation=horizontal&per_page=15",
-                timeout=30,
-            ).json()
-            videolar = r.get("hits", [])
-
-        random.shuffle(videolar)
-        ham_ad = f"ham_{i}.mp4"
-        norm_ad = f"norm_{i}.mp4"
-        basarili = False
-
-        for vid in videolar[:6]:
-            if vid["id"] in kullanilan_id and len(videolar) > 3:
-                continue
-            video_bilgi = vid["videos"].get("large") or vid["videos"]["medium"]
-            icerik = requests.get(video_bilgi["url"], timeout=60).content
-            with open(ham_ad, "wb") as f:
-                f.write(icerik)
-            if video_saglam_mi(ham_ad):
-                kullanilan_id.add(vid["id"])
-                basarili = True
-                break
-
-        if not basarili:
-            if hazir_klipler:
-                subprocess.run(["cp", hazir_klipler[-1], norm_ad], check=True)
-                hazir_klipler.append(norm_ad)
-                continue
-            raise RuntimeError(f"Sahne {i} indirilemedi.")
-
-        # Sabit 30 FPS + Akici Zoom + Sinematik Vignette (Kose Karartma)
-        zoom_yonu = "zoom+'0.0004'" if i % 2 == 0 else "if(eq(on,1),1.14,max(1.0,zoom-'0.0004'))"
-        vf_norm = (
-            f"scale=2112:1188:force_original_aspect_ratio=increase,"
-            f"crop=2112:1188,"
-            f"zoompan=z='{zoom_yonu}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={int(klip_suresi*30)}:s=1920x1080:fps=30,"
-            f"eq=brightness=-0.06:contrast=1.09:saturation=1.08,"
-            f"vignette=PI/4.5,"
-            f"format=yuv420p"
-        )
-
-        subprocess.run([
-            "ffmpeg", "-y", "-i", ham_ad,
-            "-t", str(klip_suresi),
-            "-vf", vf_norm,
-            "-an", "-r", "30", "-g", "30", "-keyint_min", "30",
-            "-video_track_timescale", "15360",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-            norm_ad
-        ], check=True)
-
-        hazir_klipler.append(norm_ad)
-        if os.path.exists(ham_ad):
-            os.remove(ham_ad)
-
-    grup_boyutu = 8
-    ara_videolar = []
-    for g_idx in range(0, len(hazir_klipler), grup_boyutu):
-        grup = hazir_klipler[g_idx:g_idx + grup_boyutu]
-        ara_ad = f"ara_{g_idx // grup_boyutu}.mp4"
-        if len(grup) == 1:
-            subprocess.run(["cp", grup[0], ara_ad], check=True)
-        else:
-            cmd = ["ffmpeg", "-y"]
-            for k in grup:
-                cmd.extend(["-i", k])
-            filtre_parcalari = []
-            onceki = "[0:v]"
-            for idx in range(1, len(grup)):
-                offset = round(idx * (klip_suresi - gecis_suresi), 2)
-                cikis = f"[v{idx}]" if idx < len(grup) - 1 else "[vout]"
-                filtre_parcalari.append(
-                    f"{onceki}[{idx}:v]xfade=transition=fade:duration={gecis_suresi}:offset={offset}{cikis}"
-                )
-                onceki = cikis
-            cmd.extend([
-                "-filter_complex", ";".join(filtre_parcalari),
-                "-map", "[vout]", "-r", "30", "-g", "30",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                "-pix_fmt", "yuv420p", ara_ad
-            ])
-            subprocess.run(cmd, check=True)
-        ara_videolar.append(ara_ad)
-
-    if len(ara_videolar) == 1:
-        os.rename(ara_videolar[0], "arka_plan_1080p.mp4")
-    else:
-        cmd = ["ffmpeg", "-y"]
-        sureler = []
-        for a in ara_videolar:
-            cmd.extend(["-i", a])
-            s = float(subprocess.check_output([
-                "ffprobe", "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", a
-            ]).decode().strip())
-            sureler.append(s)
-
-        filtre_parcalari = []
-        onceki = "[0:v]"
-        toplam_offset = 0.0
-        for idx in range(1, len(ara_videolar)):
-            toplam_offset = round(toplam_offset + sureler[idx - 1] - gecis_suresi, 2)
-            cikis = f"[v{idx}]" if idx < len(ara_videolar) - 1 else "[vout]"
-            filtre_parcalari.append(
-                f"{onceki}[{idx}:v]xfade=transition=fade:duration={gecis_suresi}:offset={toplam_offset}{cikis}"
-            )
-            onceki = cikis
-
-        cmd.extend([
-            "-filter_complex", ";".join(filtre_parcalari),
-            "-map", "[vout]", "-r", "30", "-g", "30",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-            "-pix_fmt", "yuv420p", "arka_plan_1080p.mp4"
-        ])
-        subprocess.run(cmd, check=True)
-
-
-def ass_zaman(saniye):
-    saat = int(saniye // 3600)
-    dakika = int((saniye % 3600) // 60)
-    sn = int(saniye % 60)
-    cs = int((saniye % 1) * 100)
-    return f"{saat}:{dakika:02d}:{sn:02d}.{cs:02d}"
-
-
-def yt_zaman_damgasi(saniye):
-    dakika = int(saniye // 60)
-    sn = int(saniye % 60)
-    return f"{dakika:02d}:{sn:02d}"
-
-
-def ass_temizle(metin):
-    temiz = re.sub(r"[^\w\s'\-?!.,:;’]", "", metin)
-    return temiz.replace("{", "").replace("}", "").replace("\\", "").strip()
-
-
-async def dinamik_ses_ve_bolumler_uret(bolumler, dil_kodu):
-    ayar = DIL_AYARLARI.get(dil_kodu, DIL_AYARLARI["en"])
-    mood_ayarlari = {
-        "tension": ("-4%", "-3Hz"),
-        "wonder": ("-2%", "-2Hz"),
-        "action": ("+1%", "+0Hz"),
-    }
-
-    ses_parcalari = []
-    cumle_zamanlari = []
-    bolum_kartlari = []
-    youtube_chapters = []
-    mevcut_zaman = 0.0
-
-    for idx, b in enumerate(bolumler):
-        hiz, pitch = mood_ayarlari.get(b["mood"], ("-2%", "-2Hz"))
-        islenmis_metin = re.sub(r"\n+", " ... ", b["metin"]).strip()
-        ham_parca = f"ses_bolum_{idx}.mp3"
-
-        communicate = edge_tts.Communicate(
-            islenmis_metin,
-            ayar["ses"],
-            rate=hiz,
-            pitch=pitch,
-        )
-
-        aktif_kelimeler = []
-        cumle_baslangic = None
-        son_bitis = 0.0
-
-        with open(ham_parca, "wb") as f:
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    f.write(chunk["data"])
-                elif chunk["type"] == "WordBoundary":
-                    bas = mevcut_zaman + (chunk["offset"] / 10_000_000)
-                    bit = bas + (chunk["duration"] / 10_000_000)
-                    kelime = chunk["text"]
-                    if cumle_baslangic is None:
-                        cumle_baslangic = bas
-                    aktif_kelimeler.append(kelime)
-                    son_bitis = bit
-
-                    if len(aktif_kelimeler) >= 7 or kelime.endswith((".", "!", "?", ":")):
-                        cumle_zamanlari.append((cumle_baslangic, bit + 0.14, " ".join(aktif_kelimeler)))
-                        aktif_kelimeler = []
-                        cumle_baslangic = None
-
-        if aktif_kelimeler and cumle_baslangic is not None:
-            cumle_zamanlari.append((cumle_baslangic, son_bitis + 0.25, " ".join(aktif_kelimeler)))
-
-        parca_sure = float(subprocess.check_output([
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", ham_parca
-        ]).decode().strip())
-
-        youtube_chapters.append(f"{yt_zaman_damgasi(mevcut_zaman)} {b['baslik']}")
-        bolum_kartlari.append((mevcut_zaman + 0.3, mevcut_zaman + 4.8, f"0{idx+1}  |  {b['baslik'].upper()}"))
-
-        ses_parcalari.append(ham_parca)
-        mevcut_zaman += parca_sure
-
-    with open("ses_liste.txt", "w") as f:
-        for p in ses_parcalari:
-            f.write(f"file '{p}'\n")
-
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "ses_liste.txt",
-        "-c:a", "libmp3lame", "-q:a", "2", "ham_ses.mp3"
-    ], check=True)
-
-    # Studyo Kondenser Mikrofon & De-Esser Zinciri
-    subprocess.run([
-        "ffmpeg", "-y", "-i", "ham_ses.mp3",
-        "-af", (
-            "highpass=f=75,"
-            "equalizer=f=120:width_type=o:width=1.5:g=3.5,"
-            "equalizer=f=3200:width_type=o:width=1.2:g=1.5,"
-            "equalizer=f=6500:width_type=o:width=1.0:g=-2.8,"
-            "acompressor=threshold=-19dB:ratio=2.8:attack=8:release=80,"
-            "loudnorm=I=-15:TP=-1.5"
-        ),
-        "ses.mp3"
-    ], check=True)
-
-    toplam_sure = float(subprocess.check_output([
+def sure_al(dosya_yolu):
+    cmd = [
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", "ses.mp3"
-    ]).decode().strip())
+        "-of", "default=noprint_wrappers=1:nokey=1", dosya_yolu
+    ]
+    sonuc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        return float(sonuc.stdout.strip())
+    except Exception:
+        return 10.0
 
-    ass_baslik = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1920
-PlayResY: 1080
-WrapStyle: 2
 
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: DocSub,DejaVu Sans,50,&H00F5F5F5,&H00F5F5F5,&H00000000,&HAA000000,-1,0,0,0,100,100,0.5,0,3,14,0,2,150,150,70,1
-Style: ChapterCard,DejaVu Sans,36,&H0032DCFF,&H0032DCFF,&H00000000,&HCC000000,-1,0,0,0,100,100,2,0,3,16,0,7,80,80,65,1
+def saniye_to_timestamp(saniye):
+    toplam = int(saniye)
+    dk = toplam // 60
+    sn = toplam % 60
+    return f"{dk:02d}:{sn:02d}"
 
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+
+# ==========================================
+# 3. GEMINI İLE BELGESEL SENARYOSU ÜRETİMİ
+# ==========================================
+def senaryo_uret():
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    gecmis = gecmis_konulari_oku()
+    gecmis_metni = ", ".join(gecmis[-40:]) if gecmis else "None"
+
+    kategoriler = [
+        "Forgotten historical turning points and lost empires",
+        "Deep ocean mysteries and unexplained natural phenomena",
+        "Hidden psychology, mind experiments, and human survival",
+        "Space anomalies, cosmic mysteries, and future science",
+        "Secret engineering marvels, abandoned megastructures, and ancient technology",
+    ]
+    secilen_tema = random.choice(kategoriler)
+
+    prompt = f"""
+You are an award-winning documentary scriptwriter for the YouTube channel "UnseenStory {HEDEF_DIL.upper()}".
+Write a captivating, deeply researched, 8-to-10 minute mini-documentary script in {AYAR['ad']}.
+
+Theme focus: {secilen_tema}
+Previously covered topics (DO NOT REPEAT THESE): {gecmis_metni}
+
+Requirements:
+1. Create 14 distinct scenes so the total spoken duration is around 8 to 10 minutes (roughly 1100-1400 words total).
+2. Each scene must have:
+   - "chapter": Short cinematic chapter title in {AYAR['ad']} (3-5 words).
+   - "mood": One of ["dramatic", "mysterious", "energetic", "calm"].
+   - "narration": Engaging, natural documentary voiceover in {AYAR['ad']} (80-110 words per scene). Do not use markdown, brackets, or stage directions inside narration.
+   - "search_query": 2-3 simple English keywords for stock video search on Pixabay (e.g., "ancient ruins fog", "deep ocean dark", "galaxy stars space").
+3. Also provide a high-CTR YouTube "title" (max 70 chars) and an SEO-rich "description" in {AYAR['ad']}.
+
+Return ONLY valid JSON with this exact schema:
+{{
+  "title": "...",
+  "description": "...",
+  "scenes": [
+    {{
+      "chapter": "...",
+      "mood": "dramatic",
+      "narration": "...",
+      "search_query": "..."
+    }}
+  ]
+}}
 """
-    olaylar = []
-    for k_bas, k_bit, k_metin in bolum_kartlari:
-        olaylar.append(
-            f"Dialogue: 1,{ass_zaman(k_bas)},{ass_zaman(k_bit)},ChapterCard,,0,0,0,,{{\\fad(350,350)}}{ass_temizle(k_metin)}"
-        )
 
-    for idx, (bas, bit, satir) in enumerate(cumle_zamanlari):
-        if idx + 1 < len(cumle_zamanlari) and bit > cumle_zamanlari[idx + 1][0]:
-            bit = cumle_zamanlari[idx + 1][0] - 0.02
-        temiz_satir = ass_temizle(satir)
-        if temiz_satir:
-            olaylar.append(f"Dialogue: 0,{ass_zaman(bas)},{ass_zaman(bit)},DocSub,,0,0,0,,{temiz_satir}")
+    for deneme in range(1, 4):
+        try:
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config={"response_mime_type": "application/json"},
+            )
+            veri = json.loads(response.text)
+            if "scenes" in veri and len(veri["scenes"]) >= 8:
+                return veri
+        except Exception as e:
+            print(f"[Uyarı] Gemini deneme {deneme}/3 hatası: {e}")
+            time.sleep(5)
 
-    with open("altyazi.ass", "w", encoding="utf-8") as f:
-        f.write(ass_baslik + "\n".join(olaylar) + "\n")
-
-    return toplam_sure, "\n".join(youtube_chapters)
+    raise RuntimeError("Gemini geçerli bir belgesel senaryosu üretemedi.")
 
 
-def belgesel_render_ve_pro_kapak(toplam_sure, kapak_metni):
-    final_sure = toplam_sure + 1.2
+# ==========================================
+# 4. ZIRHLI SESLENDİRME MOTORU (EDGE-TTS + GTTS YEDEK)
+# ==========================================
+async def _edge_tts_dene(metin, cikti_yolu, ses_adi, hiz, perde):
+    for deneme in range(1, 5):
+        try:
+            communicate = edge_tts.Communicate(metin, ses_adi, rate=hiz, pitch=perde)
+            await communicate.save(cikti_yolu)
+            if os.path.exists(cikti_yolu) and os.path.getsize(cikti_yolu) > 1000:
+                return True
+        except Exception as e:
+            print(f"[Uyarı] Edge-TTS deneme {deneme}/4 başarısız: {e}")
+            await asyncio.sleep(deneme * 3)
+    return False
 
-    vf_filtre = "[0:v]ass=altyazi.ass,format=yuv420p[vout]"
-    af_filtre = (
-        "[2:a]lowpass=f=130,volume=0.20[amb];"
-        "[1:a][amb]amix=inputs=2:duration=first:dropout_transition=3[aout]"
-    )
 
-    subprocess.run([
-        "ffmpeg", "-y",
-        "-stream_loop", "-1", "-i", "arka_plan_1080p.mp4",
-        "-i", "ses.mp3",
-        "-f", "lavfi", "-i", "anoisesrc=color=brown:amplitude=0.012",
-        "-t", str(final_sure),
-        "-filter_complex", f"{vf_filtre};{af_filtre}",
-        "-map", "[vout]", "-map", "[aout]",
-        "-r", "30", "-g", "30",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "21",
-        "-c:a", "aac", "-b:a", "192k",
-        "belgesel_1080p.mp4"
-    ], check=True)
+def ses_uret_ve_isle(metin, ham_yol, islenmis_yol, mood="calm"):
+    ruh_hali = {
+        "dramatic": ("-4%", "-3Hz"),
+        "mysterious": ("-6%", "-4Hz"),
+        "energetic": ("+3%", "+1Hz"),
+        "calm": ("+0%", "-1Hz"),
+    }
+    hiz, perde = ruh_hali.get(mood, ("+0%", "-1Hz"))
 
-    # Pro Yuksek Kontrastli Thumbnail Uretimi
-    subprocess.run([
-        "ffmpeg", "-y", "-ss", "8", "-i", "arka_plan_1080p.mp4",
-        "-vframes", "1", "-q:v", "2", "ham_kapak.jpg"
-    ], check=True)
+    basarili = asyncio.run(_edge_tts_dene(metin, ham_yol, AYAR["ses"], hiz, perde))
 
-    img = Image.open("ham_kapak.jpg").convert("RGB").resize((1280, 720))
-    img = ImageEnhance.Contrast(img).enhance(1.42)
-    img = ImageEnhance.Color(img).enhance(1.22)
-    img = ImageEnhance.Brightness(img).enhance(0.62)
+    if not basarili:
+        print(f"[Yedek Motor] Edge-TTS IP engeli nedeniyle {HEDEF_DIL} için gTTS yedeğine geçiliyor...")
+        tts = gTTS(text=metin, lang=AYAR["gtts"], slow=False)
+        tts.save(ham_yol)
+
+    # Stüdyo kondenser mikrofon sıcaklığı + De-Esser + Ses seviyesi dengeleme
+    cmd = [
+        "ffmpeg", "-y", "-i", ham_yol,
+        "-af", "equalizer=f=140:t=q:w=1.2:g=3,equalizer=f=6500:t=q:w=2.0:g=-3,loudnorm=I=-16:TP=-1.5:LRA=11",
+        "-ar", "44100", "-ac", "2", islenmis_yol
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return sure_al(islenmis_yol)
+
+
+# ==========================================
+# 5. PIXABAY VİDEO İNDİRME VE BÖLÜM BAŞLIĞI KARTI
+# ==========================================
+def stok_video_indir(sorgu, hedef_yol, kullanilan_idler):
+    yedek_sorgular = [sorgu, "nature landscape dark", "space stars nebula", "ocean waves"]
+    for q in yedek_sorgular:
+        try:
+            url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q={requests.utils.quote(q)}&per_page=15&orientation=horizontal"
+            r = requests.get(url, timeout=20).json()
+            hits = r.get("hits", [])
+            random.shuffle(hits)
+            for hit in hits:
+                vid_id = hit.get("id")
+                if vid_id in kullanilan_idler:
+                    continue
+                videos = hit.get("videos", {})
+                secim = videos.get("medium") or videos.get("large") or videos.get("small")
+                if secim and secim.get("url"):
+                    v_data = requests.get(secim["url"], timeout=60).content
+                    with open(hedef_yol, "wb") as f:
+                        f.write(v_data)
+                    if os.path.getsize(hedef_yol) > 50000:
+                        kullanilan_idler.add(vid_id)
+                        return True
+        except Exception as e:
+            print(f"[Uyarı] Pixabay arama hatası ({q}): {e}")
+    return False
+
+
+def baslik_overlay_olustur(metin, png_yolu):
+    genislik, yukseklik = 1920, 1080
+    img = Image.new("RGBA", (genislik, yukseklik), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 88)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 46)
     except Exception:
         font = ImageFont.load_default()
 
-    kelimeler = kapak_metni.split()
-    if len(kelimeler) >= 3:
-        orta = len(kelimeler) // 2
-        satirlar = [" ".join(kelimeler[:orta]), " ".join(kelimeler[orta:])]
-    else:
-        satirlar = [kapak_metni]
-
-    toplam_yukseklik = len(satirlar) * 105
-    baslangic_y = (720 - toplam_yukseklik) // 2
-
-    for idx, satir in enumerate(satirlar):
-        bbox = draw.textbbox((0, 0), satir, font=font)
-        w = bbox[2] - bbox[0]
-        x = (1280 - w) // 2
-        y = baslangic_y + idx * 105
-        renk = (255, 225, 45) if idx == 0 else (255, 255, 255)
-        draw.text((x + 6, y + 6), satir, font=font, fill=(0, 0, 0))
-        draw.text((x, y), satir, font=font, fill=renk)
-
-    img.save("kapak.jpg", quality=94)
+    # Sol alt köşeye sinematik yarı saydam şerit ve bölüm adı
+    kutu_y1, kutu_y2 = 910, 995
+    draw.rectangle([(60, kutu_y1), (1100, kutu_y2)], fill=(10, 12, 18, 175))
+    draw.rectangle([(60, kutu_y1), (72, kutu_y2)], fill=(220, 50, 47, 255))
+    draw.text((95, 926), metin.upper(), font=font, fill=(245, 245, 245, 255))
+    img.save(png_yolu)
 
 
-def youtube_yukle(dil_kodu, baslik, ozet_metin, chapters_metni, etiketler, yorum_metni):
-    ayar = DIL_AYARLARI.get(dil_kodu, DIL_AYARLARI["en"])
-    refresh_token = os.environ["YT_REFRESH_TOKEN"]
+# ==========================================
+# 6. SAHNE İŞLEME (SABİT 30 FPS + XFADE MONTAJ)
+# ==========================================
+def sahne_videosu_hazirla(ham_video, ses_dosyasi, overlay_png, cikti_video, hedef_sure):
+    vf = (
+        "scale=1920:1080:force_original_aspect_ratio=increase,"
+        "crop=1920:1080,fps=30,format=yuv420p,vignette=PI/5"
+    )
+    cmd = [
+        "ffmpeg", "-y",
+        "-stream_loop", "-1", "-i", ham_video,
+        "-i", overlay_png,
+        "-i", ses_dosyasi,
+        "-filter_complex",
+        f"[0:v]{vf}[bg];[bg][1:v]overlay=0:0:enable='between(t,0.5,5.5)'[v]",
+        "-map", "[v]", "-map", "2:a",
+        "-t", f"{hedef_sure:.2f}",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
+        cikti_video
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def sahneleri_birlestir(sahne_dosyalari, sureler, final_video):
+    if len(sahne_dosyalari) == 1:
+        os.replace(sahne_dosyalari[0], final_video)
+        return
+
+    gecis_suresi = 0.6
+    inputs = []
+    for d in sahne_dosyalari:
+        inputs.extend(["-i", d])
+
+    filter_parts = []
+    onceki_v = "[0:v]"
+    onceki_a = "[0:a]"
+    toplam_offset = 0.0
+
+    for i in range(1, len(sahne_dosyalari)):
+        toplam_offset += sureler[i - 1] - gecis_suresi
+        yeni_v = f"[v{i}]" if i < len(sahne_dosyalari) - 1 else "[vout]"
+        yeni_a = f"[a{i}]" if i < len(sahne_dosyalari) - 1 else "[aout]"
+        filter_parts.append(
+            f"{onceki_v}[{i}:v]xfade=transition=fade:duration={gecis_suresi}:offset={toplam_offset:.2f}{yeni_v}"
+        )
+        filter_parts.append(
+            f"{onceki_a}[{i}:a]acrossfade=d={gecis_suresi}{yeni_a}"
+        )
+        onceki_v = yeni_v
+        onceki_a = yeni_a
+
+    cmd = [
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+        "-c:a", "aac", "-b:a", "192k",
+        final_video
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+# ==========================================
+# 7. YOUTUBE YÜKLEME
+# ==========================================
+def youtube_yukle(video_yolu, baslik, aciklama):
     creds = Credentials(
-        None,
-        refresh_token=refresh_token,
+        token=None,
+        refresh_token=YT_REFRESH_TOKEN,
         token_uri="https://oauth2.googleapis.com/token",
-        client_id=CLIENT_ID,
-        client_secret=CLIENT_SECRET,
+        client_id=YT_CLIENT_ID,
+        client_secret=YT_CLIENT_SECRET,
     )
     youtube = build("youtube", "v3", credentials=creds)
 
-    tam_aciklama = (
-        f"{ozet_metin}\n\n"
-        f"{ayar['cta']}\n\n"
-        f"CHAPTERS:\n{chapters_metni}\n\n"
-        f"#documentary #history #story"
-    )
-
     body = {
         "snippet": {
-            "title": baslik,
-            "description": tam_aciklama[:4900],
-            "tags": etiketler,
-            "categoryId": "27",
-            "defaultLanguage": dil_kodu,
-            "defaultAudioLanguage": dil_kodu,
+            "title": baslik[:95],
+            "description": aciklama[:4900],
+            "tags": AYAR["etiketler"],
+            "categoryId": AYAR["kategori_id"],
+            "defaultLanguage": HEDEF_DIL,
+            "defaultAudioLanguage": HEDEF_DIL,
         },
         "status": {
             "privacyStatus": "public",
@@ -574,104 +352,74 @@ def youtube_yukle(dil_kodu, baslik, ozet_metin, chapters_metni, etiketler, yorum
         },
     }
 
-    media = MediaFileUpload("belgesel_1080p.mp4", chunksize=1024 * 1024 * 8, resumable=True)
+    media = MediaFileUpload(video_yolu, chunksize=1024 * 1024 * 4, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+
     response = None
     while response is None:
-        _, response = request.next_chunk()
+        status, response = request.next_chunk()
+        if status:
+            print(f"[{HEDEF_DIL.upper()}] Yükleniyor: %{int(status.progress() * 100)}")
 
-    video_id = response["id"]
-    print(f"[{dil_kodu.upper()}] Pro Belgesel YouTube'a yüklendi! Video ID: {video_id}")
-
-    try:
-        youtube.thumbnails().set(
-            videoId=video_id,
-            media_body=MediaFileUpload("kapak.jpg", mimetype="image/jpeg"),
-        ).execute()
-        print("Pro Thumbnail başarıyla atandı.")
-    except Exception as e:
-        print(f"Kapak fotoğrafı atlandı: {e}")
-
-    try:
-        time.sleep(5)
-        youtube.commentThreads().insert(
-            part="snippet",
-            body={
-                "snippet": {
-                    "videoId": video_id,
-                    "topLevelComment": {"snippet": {"textOriginal": yorum_metni}},
-                }
-            },
-        ).execute()
-        print("Sabitlenmeye hazır yorum atıldı.")
-    except Exception as e:
-        print(f"Yorum adımı atlandı: {e}")
+    print(f"[{HEDEF_DIL.upper()}] Yayınlandı! Video ID: {response.get('id')}")
 
 
-def dailymotion_yukle(dil_kodu, baslik, ozet_metin, chapters_metni, etiketler):
-    api_key = os.environ.get("DM_API_KEY")
-    api_secret = os.environ.get("DM_API_SECRET")
-    username = os.environ.get("DM_USERNAME")
-    password = os.environ.get("DM_PASSWORD")
+# ==========================================
+# 8. ANA AKIŞ
+# ==========================================
+def main():
+    print(f"=== UnseenStory {HEDEF_DIL.upper()} Belgesel Üretimi Başlıyor ===")
+    senaryo = senaryo_uret()
+    baslik = senaryo["title"]
+    print(f"Konu: {baslik}")
 
-    if not all([api_key, api_secret, username, password]):
-        return
+    sahne_dosyalari = []
+    sahne_sureleri = []
+    bolum_listesi = []
+    kullanilan_idler = set()
+    gecen_zaman = 0.0
 
-    try:
-        token_res = requests.post(
-            "https://api.dailymotion.com/oauth/token",
-            data={
-                "grant_type": "password",
-                "client_id": api_key,
-                "client_secret": api_secret,
-                "username": username,
-                "password": password,
-                "scope": "manage_videos",
-            },
-            timeout=30,
-        ).json()
-        access_token = token_res.get("access_token")
-        if not access_token:
-            return
+    for idx, sahne in enumerate(senaryo["scenes"]):
+        print(f"[{HEDEF_DIL.upper()}] Sahne {idx + 1}/{len(senaryo['scenes'])} hazırlanıyor...")
+        ham_ses = os.path.join(CALISMA_KLASORU, f"raw_{idx}.mp3")
+        temiz_ses = os.path.join(CALISMA_KLASORU, f"clean_{idx}.wav")
+        ham_vid = os.path.join(CALISMA_KLASORU, f"stock_{idx}.mp4")
+        ov_png = os.path.join(CALISMA_KLASORU, f"ov_{idx}.png")
+        hazir_sahne = os.path.join(CALISMA_KLASORU, f"scene_{idx}.mp4")
 
-        headers = {"Authorization": f"Bearer {access_token}"}
-        upload_url = requests.get("https://api.dailymotion.com/file/upload", headers=headers, timeout=30).json().get("upload_url")
+        sure = ses_uret_ve_isle(
+            sahne["narration"], ham_ses, temiz_ses, sahne.get("mood", "calm")
+        )
+        if not stok_video_indir(sahne["search_query"], ham_vid, kullanilan_idler):
+            print(f"[Uyarı] Sahne {idx + 1} için video bulunamadı, atlanıyor.")
+            continue
 
-        with open("belgesel_1080p.mp4", "rb") as f:
-            file_url = requests.post(upload_url, files={"file": f}, timeout=900).json().get("url")
+        bolum_adi = sahne.get("chapter", f"Part {idx + 1}")
+        bolum_listesi.append(f"{saniye_to_timestamp(gecen_zaman)} - {bolum_adi}")
+        gecen_zaman += max(0.0, sure - 0.6)
 
-        if file_url:
-            pub_res = requests.post(
-                "https://api.dailymotion.com/me/videos",
-                headers=headers,
-                data={
-                    "url": file_url,
-                    "title": baslik[:250],
-                    "description": f"{ozet_metin}\n\n{chapters_metni}"[:2900],
-                    "tags": ",".join(etiketler[:10]),
-                    "channel": "school",
-                    "language": dil_kodu,
-                    "published": "true",
-                    "is_created_for_kids": "false",
-                },
-                timeout=60,
-            ).json()
-            print(f"[{dil_kodu.upper()}] Dailymotion'a da yüklendi! ID: {pub_res.get('id')}")
-    except Exception as e:
-        print(f"Dailymotion adımı atlandı: {e}")
+        baslik_overlay_olustur(bolum_adi, ov_png)
+        sahne_videosu_hazirla(ham_vid, temiz_ses, ov_png, hazir_sahne, sure)
+
+        sahne_dosyalari.append(hazir_sahne)
+        sahne_sureleri.append(sure)
+
+    if not sahne_dosyalari:
+        raise RuntimeError("Hiçbir sahne üretilemedi.")
+
+    final_video = os.path.join(CALISMA_KLASORU, f"final_{HEDEF_DIL}.mp4")
+    print(f"[{HEDEF_DIL.upper()}] Sahneler pürüzsüz xfade geçişleriyle birleştiriliyor...")
+    sahneleri_birlestir(sahne_dosyalari, sahne_sureleri, final_video)
+
+    tam_aciklama = (
+        f"{senaryo['description']}\n\n"
+        f"{AYAR['bolum_etiketi']}:\n" + "\n".join(bolum_listesi)
+    )
+
+    youtube_yukle(final_video, baslik, tam_aciklama)
+    konuyu_hafizaya_ekle(baslik)
+    print(f"=== UnseenStory {HEDEF_DIL.upper()} Başarıyla Tamamlandı! ===")
 
 
 if __name__ == "__main__":
-    if not MANUEL_TEST:
-        bekleme = random.randint(60, 480)
-        print(f"Spam koruması: {bekleme} saniye bekleniyor...")
-        time.sleep(bekleme)
-
-    bolumler, baslik, kapak_metni, sahneler, etiketler, yorum = senaryo_ve_meta_uret(DIL)
-    ozet_metin = " ".join(bolumler[0]["metin"].split()[:45]) + "..."
-    toplam_sure, chapters_metni = asyncio.run(dinamik_ses_ve_bolumler_uret(bolumler, DIL))
-    akilli_sahne_indir_ve_normalize_et(sahneler, toplam_sure)
-    belgesel_render_ve_pro_kapak(toplam_sure, kapak_metni)
-    youtube_yukle(DIL, baslik, ozet_metin, chapters_metni, etiketler, yorum)
-    dailymotion_yukle(DIL, baslik, ozet_metin, chapters_metni, etiketler)
-    gecmis_konu_kaydet(DIL, baslik)
+    main()
