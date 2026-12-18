@@ -1,0 +1,52 @@
+name: Pro Otomatik Belgesel Kanali
+
+on:
+  schedule:
+    # 2 günde 1 kez TR 20:00 (Ayda 15 uzun belgesel - Kota dostu & Algoritma dostu)
+    - cron: '0 17 */2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  belgesel-uretim:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg ve kütüphaneleri yükle
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install google-genai edge-tts requests pillow google-api-python-client google-auth-oauthlib
+
+      - name: 8 Dakikalık Pro Belgeseli Üret ve Yayınla
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          # İsteğe bağlı Dailymotion Secrets (eklemezsen otomatik atlanır)
+          DM_API_KEY: ${{ secrets.DM_API_KEY }}
+          DM_API_SECRET: ${{ secrets.DM_API_SECRET }}
+          DM_USERNAME: ${{ secrets.DM_USERNAME }}
+          DM_PASSWORD: ${{ secrets.DM_PASSWORD }}
+          # DİL SEÇİMİ: en (İngilizce), de (Almanca), es (İspanyolca), pt (Portekizce), tr (Türkçe)
+          HEDEF_DIL: "en"
+        run: python belgesel_bot.py
+
+      - name: Konu hafızasını ve 60 gün nabzını kaydet
+        run: |
+          date -u > son_calisma.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add son_calisma.txt gecmis_konular_*.txt 2>/dev/null || true
+          git commit -m "Otomatik belgesel hafiza ve nabiz guncellemesi" || exit 0
+          git push
