@@ -1,0 +1,60 @@
+name: Pro 5 Dilli Belgesel Fabrikasi
+
+on:
+  schedule:
+    # 3 günde 1 kez TR 20:00 (Ayda kanal başı 10, toplam 50 uzun belgesel - Kota dostu)
+    - cron: '0 17 */3 * *'
+  workflow_dispatch:
+    inputs:
+      secili_dil:
+        description: 'Hangi dil calissin? (hepsi, en, de, es, pt, tr)'
+        required: true
+        default: 'hepsi'
+
+permissions:
+  contents: write
+
+jobs:
+  belgesel-uretim:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        dil: ['en', 'de', 'es', 'pt', 'tr']
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg ve kütüphaneleri yükle
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install google-genai edge-tts requests pillow google-api-python-client google-auth-oauthlib
+
+      - name: Belgeseli Üret ve Yayınla (${{ matrix.dil }})
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          HEDEF_DIL: ${{ matrix.dil }}
+          # Senin Secrets ekranindaki EN, DE, ES, PT, TR anahtarlarini otomatik eslestirir
+          YT_REFRESH_TOKEN: ${{ matrix.dil == 'en' && secrets.EN || matrix.dil == 'de' && secrets.DE || matrix.dil == 'es' && secrets.ES || matrix.dil == 'pt' && secrets.PT || secrets.TR }}
+        run: python belgesel_bot.py
+
+      - name: Konu hafızasını ve 60 gün nabzını kaydet
+        run: |
+          git pull --rebase || true
+          date -u > son_calisma.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add son_calisma.txt gecmis_konular_*.txt 2>/dev/null || true
+          git commit -m "Otomatik belgesel hafiza (${{ matrix.dil }})" || exit 0
+          git push
