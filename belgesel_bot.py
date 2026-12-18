@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import random
@@ -16,11 +17,20 @@ from googleapiclient.http import MediaFileUpload
 # ==========================================
 # 1. YAPILANDIRMA VE DİL AYARLARI
 # ==========================================
-GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
-PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
-YT_CLIENT_ID = (os.environ.get("YT_CLIENT_ID") or "").strip()
-YT_CLIENT_SECRET = (os.environ.get("YT_CLIENT_SECRET") or "").strip()
-YT_REFRESH_TOKEN = (os.environ.get("YT_REFRESH_TOKEN") or "").strip()
+def temiz_deger(val):
+    if not val:
+        return ""
+    s = str(val).strip()
+    m = re.search(r'\((https?://[^)]+)\)', s)
+    if m:
+        s = m.group(1)
+    return s.strip("[]() \"'")
+
+GEMINI_API_KEY = temiz_deger(os.environ.get("GEMINI_API_KEY"))
+PIXABAY_API_KEY = temiz_deger(os.environ.get("PIXABAY_API_KEY"))
+YT_CLIENT_ID = temiz_deger(os.environ.get("YT_CLIENT_ID"))
+YT_CLIENT_SECRET = temiz_deger(os.environ.get("YT_CLIENT_SECRET"))
+YT_REFRESH_TOKEN = temiz_deger(os.environ.get("YT_REFRESH_TOKEN"))
 HEDEF_DIL = (os.environ.get("HEDEF_DIL") or "en").lower().strip()
 
 DIL_AYARLARI = {
@@ -151,7 +161,7 @@ def aktif_gemini_modellerini_bul(client):
                 if ad_temiz not in bulunanlar:
                     bulunanlar.append(ad_temiz)
     except Exception as e:
-        print(f"[Uyarı] Model listesi çekilemedi, sabit liste kullanılacak: {e}")
+        print(f"[Uyarı] Model listesi çekilemedi: {e}")
 
     sirali_liste = []
     for p in oncelikli:
@@ -279,7 +289,7 @@ def ses_uret_ve_isle(metin, ham_yol, islenmis_yol, mood="calm"):
 
 
 # ==========================================
-# 5. PIXABAY VİDEO İNDİRME (BOZULMAYA KARŞI KORUMALI + YEDEK ARKA PLAN)
+# 5. PIXABAY VİDEO İNDİRME + YEDEK ARKA PLAN
 # ==========================================
 def yedek_arka_plan_uret(hedef_yol, sure=12.0):
     renkler = ["0x0d1b2a", "0x1b263b", "0x14213d", "0x1f1d2b", "0x0f2027"]
@@ -295,7 +305,7 @@ def yedek_arka_plan_uret(hedef_yol, sure=12.0):
 
 
 def stok_video_indir(sorgu, hedef_yol, kullanilan_idler, sure=12.0):
-    pixabay_endpoint = "https" + "://[pixabay.com/api/videos/](https://pixabay.com/api/videos/)"
+    pixabay_endpoint = "".join(["https", "://", "pixabay.com", "/api/videos/"])
     yedek_sorgular = [sorgu, "nature landscape dark", "space stars nebula", "ocean waves"]
 
     if PIXABAY_API_KEY:
@@ -317,7 +327,8 @@ def stok_video_indir(sorgu, hedef_yol, kullanilan_idler, sure=12.0):
                     videos = hit.get("videos", {})
                     secim = videos.get("medium") or videos.get("large") or videos.get("small")
                     if secim and secim.get("url"):
-                        v_data = requests.get(secim["url"], timeout=60).content
+                        vid_url = temiz_deger(secim["url"])
+                        v_data = requests.get(vid_url, timeout=60).content
                         with open(hedef_yol, "wb") as f:
                             f.write(v_data)
                         if os.path.getsize(hedef_yol) > 50000:
@@ -326,7 +337,7 @@ def stok_video_indir(sorgu, hedef_yol, kullanilan_idler, sure=12.0):
             except Exception as e:
                 print(f"[Uyarı] Pixabay arama hatası ({q}): {e}")
 
-    print("[Bilgi] Stok video yerine sinematik koyu arka plan üretiliyor...")
+    print("[Bilgi] Sinematik koyu arka plan üretiliyor...")
     yedek_arka_plan_uret(hedef_yol, sure)
     return True
 
@@ -416,11 +427,11 @@ def sahneleri_birlestir(sahne_dosyalari, sureler, final_video):
 # 7. YOUTUBE YÜKLEME
 # ==========================================
 def youtube_yukle(video_yolu, baslik, aciklama):
-    token_url = "https" + "://[oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)"
+    google_token_uri = "".join(["https", "://", "oauth2.googleapis.com", "/token"])
     creds = Credentials(
         token=None,
         refresh_token=YT_REFRESH_TOKEN,
-        token_uri=token_url,
+        token_uri=google_token_uri,
         client_id=YT_CLIENT_ID,
         client_secret=YT_CLIENT_SECRET,
     )
