@@ -16,12 +16,12 @@ from googleapiclient.http import MediaFileUpload
 # ==========================================
 # 1. YAPILANDIRMA VE DİL AYARLARI
 # ==========================================
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY")
-YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID")
-YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
-YT_REFRESH_TOKEN = os.environ.get("YT_REFRESH_TOKEN")
-HEDEF_DIL = os.environ.get("HEDEF_DIL", "en").lower().strip()
+GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY") or "").strip()
+PIXABAY_API_KEY = (os.environ.get("PIXABAY_API_KEY") or "").strip()
+YT_CLIENT_ID = (os.environ.get("YT_CLIENT_ID") or "").strip()
+YT_CLIENT_SECRET = (os.environ.get("YT_CLIENT_SECRET") or "").strip()
+YT_REFRESH_TOKEN = (os.environ.get("YT_REFRESH_TOKEN") or "").strip()
+HEDEF_DIL = (os.environ.get("HEDEF_DIL") or "en").lower().strip()
 
 DIL_AYARLARI = {
     "en": {
@@ -123,7 +123,7 @@ def json_temizle_ve_yukle(ham_metin):
 
 
 # ==========================================
-# 3. GEMINI İLE BELGESEL SENARYOSU ÜRETİMİ (TÜM MODELLERİ OTOMATİK TARAR)
+# 3. GEMINI İLE BELGESEL SENARYOSU ÜRETİMİ
 # ==========================================
 def aktif_gemini_modellerini_bul(client):
     oncelikli = [
@@ -145,7 +145,6 @@ def aktif_gemini_modellerini_bul(client):
             ad_temiz = ad.replace("models/", "").strip()
             if not ad_temiz:
                 continue
-            # Sadece metin uretebilen gemini modellerini al (embedding/imagen/veo haric)
             if "gemini" in ad_temiz.lower() and not any(
                 x in ad_temiz.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio", "robotics"]
             ):
@@ -154,7 +153,6 @@ def aktif_gemini_modellerini_bul(client):
     except Exception as e:
         print(f"[Uyarı] Model listesi çekilemedi, sabit liste kullanılacak: {e}")
 
-    # Önce öncelikli olanları sırala, ardından API'den gelen diğer tüm Gemini modellerini ekle
     sirali_liste = []
     for p in oncelikli:
         if p in bulunanlar or not bulunanlar:
@@ -211,13 +209,11 @@ Return ONLY valid JSON with this exact schema:
 """
 
     modeller = aktif_gemini_modellerini_bul(client)
-    print(f"[{HEDEF_DIL.upper()}] Denenecek Gemini modelleri: {modeller}")
 
     for model_adi in modeller:
-        # Önce JSON moduyla dene, model desteklemezse düz metin modunda JSON ayrıştırarak dene
         for json_modu in (True, False):
             try:
-                print(f"[{HEDEF_DIL.upper()}] Senaryo üretiliyor ({model_adi}, json_modu={json_modu})...")
+                print(f"[{HEDEF_DIL.upper()}] Senaryo üretiliyor ({model_adi}, json={json_modu})...")
                 if json_modu:
                     response = client.models.generate_content(
                         model=model_adi,
@@ -238,7 +234,7 @@ Return ONLY valid JSON with this exact schema:
                 print(f"[Uyarı] {model_adi} (json={json_modu}) geçildi: {e}")
                 time.sleep(2)
 
-    raise RuntimeError("Hesaptaki hiçbir Gemini modeli senaryo üretemedi. API anahtarını kontrol et.")
+    raise RuntimeError("Hesaptaki hiçbir Gemini modeli senaryo üretemedi.")
 
 
 # ==========================================
@@ -269,7 +265,7 @@ def ses_uret_ve_isle(metin, ham_yol, islenmis_yol, mood="calm"):
     basarili = asyncio.run(_edge_tts_dene(metin, ham_yol, AYAR["ses"], hiz, perde))
 
     if not basarili:
-        print(f"[Yedek Motor] Edge-TTS IP engeli nedeniyle {HEDEF_DIL} için gTTS yedeğine geçiliyor...")
+        print(f"[Yedek Motor] {HEDEF_DIL} için gTTS yedeğine geçiliyor...")
         tts = gTTS(text=metin, lang=AYAR["gtts"], slow=False)
         tts.save(ham_yol)
 
@@ -283,32 +279,56 @@ def ses_uret_ve_isle(metin, ham_yol, islenmis_yol, mood="calm"):
 
 
 # ==========================================
-# 5. PIXABAY VİDEO İNDİRME VE BÖLÜM BAŞLIĞI KARTI
+# 5. PIXABAY VİDEO İNDİRME (BOZULMAYA KARŞI KORUMALI + YEDEK ARKA PLAN)
 # ==========================================
-def stok_video_indir(sorgu, hedef_yol, kullanilan_idler):
+def yedek_arka_plan_uret(hedef_yol, sure=12.0):
+    renkler = ["0x0d1b2a", "0x1b263b", "0x14213d", "0x1f1d2b", "0x0f2027"]
+    secilen_renk = random.choice(renkler)
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", f"color=c={secilen_renk}:s=1920x1080:r=30:d={sure:.2f}",
+        "-vf", "noise=alls=8:allf=t+u,vignette=PI/4",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        hedef_yol
+    ]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def stok_video_indir(sorgu, hedef_yol, kullanilan_idler, sure=12.0):
+    pixabay_endpoint = "https" + "://[pixabay.com/api/videos/](https://pixabay.com/api/videos/)"
     yedek_sorgular = [sorgu, "nature landscape dark", "space stars nebula", "ocean waves"]
-    for q in yedek_sorgular:
-        try:
-            url = f"[https://pixabay.com/api/videos/?key=](https://pixabay.com/api/videos/?key=){PIXABAY_API_KEY}&q={requests.utils.quote(q)}&per_page=15&orientation=horizontal"
-            r = requests.get(url, timeout=20).json()
-            hits = r.get("hits", [])
-            random.shuffle(hits)
-            for hit in hits:
-                vid_id = hit.get("id")
-                if vid_id in kullanilan_idler:
-                    continue
-                videos = hit.get("videos", {})
-                secim = videos.get("medium") or videos.get("large") or videos.get("small")
-                if secim and secim.get("url"):
-                    v_data = requests.get(secim["url"], timeout=60).content
-                    with open(hedef_yol, "wb") as f:
-                        f.write(v_data)
-                    if os.path.getsize(hedef_yol) > 50000:
-                        kullanilan_idler.add(vid_id)
-                        return True
-        except Exception as e:
-            print(f"[Uyarı] Pixabay arama hatası ({q}): {e}")
-    return False
+
+    if PIXABAY_API_KEY:
+        for q in yedek_sorgular:
+            try:
+                parametreler = {
+                    "key": PIXABAY_API_KEY,
+                    "q": q,
+                    "per_page": 15,
+                    "orientation": "horizontal",
+                }
+                r = requests.get(pixabay_endpoint, params=parametreler, timeout=20).json()
+                hits = r.get("hits", [])
+                random.shuffle(hits)
+                for hit in hits:
+                    vid_id = hit.get("id")
+                    if vid_id in kullanilan_idler:
+                        continue
+                    videos = hit.get("videos", {})
+                    secim = videos.get("medium") or videos.get("large") or videos.get("small")
+                    if secim and secim.get("url"):
+                        v_data = requests.get(secim["url"], timeout=60).content
+                        with open(hedef_yol, "wb") as f:
+                            f.write(v_data)
+                        if os.path.getsize(hedef_yol) > 50000:
+                            kullanilan_idler.add(vid_id)
+                            return True
+            except Exception as e:
+                print(f"[Uyarı] Pixabay arama hatası ({q}): {e}")
+
+    print("[Bilgi] Stok video yerine sinematik koyu arka plan üretiliyor...")
+    yedek_arka_plan_uret(hedef_yol, sure)
+    return True
 
 
 def baslik_overlay_olustur(metin, png_yolu):
@@ -396,10 +416,11 @@ def sahneleri_birlestir(sahne_dosyalari, sureler, final_video):
 # 7. YOUTUBE YÜKLEME
 # ==========================================
 def youtube_yukle(video_yolu, baslik, aciklama):
+    token_url = "https" + "://[oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)"
     creds = Credentials(
         token=None,
         refresh_token=YT_REFRESH_TOKEN,
-        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+        token_uri=token_url,
         client_id=YT_CLIENT_ID,
         client_secret=YT_CLIENT_SECRET,
     )
@@ -458,9 +479,7 @@ def main():
         sure = ses_uret_ve_isle(
             sahne["narration"], ham_ses, temiz_ses, sahne.get("mood", "calm")
         )
-        if not stok_video_indir(sahne["search_query"], ham_vid, kullanilan_idler):
-            print(f"[Uyarı] Sahne {idx + 1} için video bulunamadı, atlanıyor.")
-            continue
+        stok_video_indir(sahne["search_query"], ham_vid, kullanilan_idler, sure + 1.0)
 
         bolum_adi = sahne.get("chapter", f"Part {idx + 1}")
         bolum_listesi.append(f"{saniye_to_timestamp(gecen_zaman)} - {bolum_adi}")
@@ -471,9 +490,6 @@ def main():
 
         sahne_dosyalari.append(hazir_sahne)
         sahne_sureleri.append(sure)
-
-    if not sahne_dosyalari:
-        raise RuntimeError("Hiçbir sahne üretilemedi.")
 
     final_video = os.path.join(CALISMA_KLASORU, f"final_{HEDEF_DIL}.mp4")
     print(f"[{HEDEF_DIL.upper()}] Sahneler pürüzsüz xfade geçişleriyle birleştiriliyor...")
