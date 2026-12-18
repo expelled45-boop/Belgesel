@@ -2,7 +2,7 @@ name: Pro 5 Dilli Belgesel Fabrikasi
 
 on:
   schedule:
-    # 3 günde 1 kez TR 20:00 (Ayda kanal başı 10, toplam 50 uzun belgesel - Kota dostu)
+    # 3 günde 1 kez TR 20:00 (Ayda kanal başı 10, toplam 50 uzun belgesel)
     - cron: '0 17 */3 * *'
   workflow_dispatch:
     inputs:
@@ -38,7 +38,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
-          pip install google-genai edge-tts requests pillow google-api-python-client google-auth-oauthlib
+          pip install google-genai edge-tts gTTS requests pillow google-api-python-client google-auth-oauthlib
 
       - name: Belgeseli Üret ve Yayınla (${{ matrix.dil }})
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.secili_dil == 'hepsi' || github.event.inputs.secili_dil == matrix.dil }}
