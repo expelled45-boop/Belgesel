@@ -106,9 +106,65 @@ def saniye_to_timestamp(saniye):
     return f"{dk:02d}:{sn:02d}"
 
 
+def json_temizle_ve_yukle(ham_metin):
+    metin = ham_metin.strip()
+    if metin.startswith("```"):
+        satirlar = metin.splitlines()
+        if satirlar[0].startswith("```"):
+            satirlar = satirlar[1:]
+        if satirlar and satirlar[-1].startswith("```"):
+            satirlar = satirlar[:-1]
+        metin = "\n".join(satirlar).strip()
+    ilk = metin.find("{")
+    son = metin.rfind("}")
+    if ilk != -1 and son != -1:
+        metin = metin[ilk:son + 1]
+    return json.loads(metin)
+
+
 # ==========================================
-# 3. GEMINI İLE BELGESEL SENARYOSU ÜRETİMİ
+# 3. GEMINI İLE BELGESEL SENARYOSU ÜRETİMİ (TÜM MODELLERİ OTOMATİK TARAR)
 # ==========================================
+def aktif_gemini_modellerini_bul(client):
+    oncelikli = [
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+    ]
+    bulunanlar = []
+    try:
+        for m in client.models.list():
+            ad = getattr(m, "name", "") or ""
+            ad_temiz = ad.replace("models/", "").strip()
+            if not ad_temiz:
+                continue
+            # Sadece metin uretebilen gemini modellerini al (embedding/imagen/veo haric)
+            if "gemini" in ad_temiz.lower() and not any(
+                x in ad_temiz.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio", "robotics"]
+            ):
+                if ad_temiz not in bulunanlar:
+                    bulunanlar.append(ad_temiz)
+    except Exception as e:
+        print(f"[Uyarı] Model listesi çekilemedi, sabit liste kullanılacak: {e}")
+
+    # Önce öncelikli olanları sırala, ardından API'den gelen diğer tüm Gemini modellerini ekle
+    sirali_liste = []
+    for p in oncelikli:
+        if p in bulunanlar or not bulunanlar:
+            sirali_liste.append(p)
+    for b in bulunanlar:
+        if b not in sirali_liste:
+            sirali_liste.append(b)
+    return sirali_liste
+
+
 def senaryo_uret():
     client = genai.Client(api_key=GEMINI_API_KEY)
     gecmis = gecmis_konulari_oku()
@@ -154,21 +210,35 @@ Return ONLY valid JSON with this exact schema:
 }}
 """
 
-    for deneme in range(1, 4):
-        try:
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-            veri = json.loads(response.text)
-            if "scenes" in veri and len(veri["scenes"]) >= 8:
-                return veri
-        except Exception as e:
-            print(f"[Uyarı] Gemini deneme {deneme}/3 hatası: {e}")
-            time.sleep(5)
+    modeller = aktif_gemini_modellerini_bul(client)
+    print(f"[{HEDEF_DIL.upper()}] Denenecek Gemini modelleri: {modeller}")
 
-    raise RuntimeError("Gemini geçerli bir belgesel senaryosu üretemedi.")
+    for model_adi in modeller:
+        # Önce JSON moduyla dene, model desteklemezse düz metin modunda JSON ayrıştırarak dene
+        for json_modu in (True, False):
+            try:
+                print(f"[{HEDEF_DIL.upper()}] Senaryo üretiliyor ({model_adi}, json_modu={json_modu})...")
+                if json_modu:
+                    response = client.models.generate_content(
+                        model=model_adi,
+                        contents=prompt,
+                        config={"response_mime_type": "application/json"},
+                    )
+                else:
+                    response = client.models.generate_content(
+                        model=model_adi,
+                        contents=prompt,
+                    )
+
+                veri = json_temizle_ve_yukle(response.text)
+                if "scenes" in veri and len(veri["scenes"]) >= 6:
+                    print(f"[{HEDEF_DIL.upper()}] Başarılı model: {model_adi}")
+                    return veri
+            except Exception as e:
+                print(f"[Uyarı] {model_adi} (json={json_modu}) geçildi: {e}")
+                time.sleep(2)
+
+    raise RuntimeError("Hesaptaki hiçbir Gemini modeli senaryo üretemedi. API anahtarını kontrol et.")
 
 
 # ==========================================
@@ -203,7 +273,6 @@ def ses_uret_ve_isle(metin, ham_yol, islenmis_yol, mood="calm"):
         tts = gTTS(text=metin, lang=AYAR["gtts"], slow=False)
         tts.save(ham_yol)
 
-    # Stüdyo kondenser mikrofon sıcaklığı + De-Esser + Ses seviyesi dengeleme
     cmd = [
         "ffmpeg", "-y", "-i", ham_yol,
         "-af", "equalizer=f=140:t=q:w=1.2:g=3,equalizer=f=6500:t=q:w=2.0:g=-3,loudnorm=I=-16:TP=-1.5:LRA=11",
@@ -220,7 +289,7 @@ def stok_video_indir(sorgu, hedef_yol, kullanilan_idler):
     yedek_sorgular = [sorgu, "nature landscape dark", "space stars nebula", "ocean waves"]
     for q in yedek_sorgular:
         try:
-            url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q={requests.utils.quote(q)}&per_page=15&orientation=horizontal"
+            url = f"[https://pixabay.com/api/videos/?key=](https://pixabay.com/api/videos/?key=){PIXABAY_API_KEY}&q={requests.utils.quote(q)}&per_page=15&orientation=horizontal"
             r = requests.get(url, timeout=20).json()
             hits = r.get("hits", [])
             random.shuffle(hits)
@@ -252,7 +321,6 @@ def baslik_overlay_olustur(metin, png_yolu):
     except Exception:
         font = ImageFont.load_default()
 
-    # Sol alt köşeye sinematik yarı saydam şerit ve bölüm adı
     kutu_y1, kutu_y2 = 910, 995
     draw.rectangle([(60, kutu_y1), (1100, kutu_y2)], fill=(10, 12, 18, 175))
     draw.rectangle([(60, kutu_y1), (72, kutu_y2)], fill=(220, 50, 47, 255))
@@ -331,7 +399,7 @@ def youtube_yukle(video_yolu, baslik, aciklama):
     creds = Credentials(
         token=None,
         refresh_token=YT_REFRESH_TOKEN,
-        token_uri="https://oauth2.googleapis.com/token",
+        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
         client_id=YT_CLIENT_ID,
         client_secret=YT_CLIENT_SECRET,
     )
